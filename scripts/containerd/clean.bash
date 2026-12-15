@@ -12,9 +12,35 @@ source "${BASEDIR}/../common.bash"
 readonly CTD_STORAGE=${1:-/var/lib/containerd}
 readonly CTD_BIN_DIR=${BIN_DIR:-/usr/bin}
 
-if systemctl list-unit-files containerd.service &>/dev/null; then
+if systemctl cat containerd.service &>/dev/null; then
     check_service stop containerd
 fi
+
+# Shims survive containerd stop and keep the sandbox rootfs bind mounts under
+# /run/containerd alive, which makes the runtime directories busy. Terminate
+# them and wait until the kernel releases the mounts before removing anything.
+stop_shims() {
+    local pids
+    pids=$(pgrep -f containerd-shim-runc-v2 || true)
+    if [[ -z "$pids" ]]; then
+        return 0
+    fi
+
+    logger "Stopping containerd shims: ${pids//$'\n'/ }"
+    # shellcheck disable=SC2086 # word splitting of the PID list is intended
+    kill -TERM $pids
+
+    for _ in {1..60}; do
+        pids=$(pgrep -f containerd-shim-runc-v2 || true)
+        if [[ -z "$pids" ]]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    error "containerd shims still running after SIGTERM: ${pids//$'\n'/ }"
+}
+
+stop_shims
 
 declare -a CLEAN_FILES=(
     "${CTD_BIN_DIR}/containerd-shim-runc-v2"
